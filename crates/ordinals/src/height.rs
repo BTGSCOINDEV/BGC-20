@@ -9,14 +9,49 @@ impl Height {
   }
 
   pub fn subsidy(self) -> u64 {
-    Epoch::from(self).subsidy()
+    match self.0 {
+      // Genesis block
+      0 => 50 * COIN_VALUE,
+
+      // Premine block
+      1 => 2_500_000 * COIN_VALUE,
+
+      // Normal mining rewards
+      _ => Epoch::from(self).subsidy(),
+    }
   }
 
   pub fn starting_sat(self) -> Sat {
-    let epoch = Epoch::from(self);
-    let epoch_starting_sat = epoch.starting_sat();
-    let epoch_starting_height = epoch.starting_height();
-    epoch_starting_sat + u64::from(self.n() - epoch_starting_height.n()) * epoch.subsidy()
+    match self.0 {
+      // First sat of the genesis block
+      0 => Sat(0),
+
+      // Genesis reward occupies the first 50 BTGS
+      1 => Sat(50 * COIN_VALUE),
+
+      // Premine occupies block 1
+      2 => Sat((50 + 2_500_000) * COIN_VALUE),
+
+      // Remaining blocks
+      _ => {
+        let epoch = Epoch::from(self);
+
+        if epoch == Epoch(0) {
+          // Epoch 0 contains the premine at block 1.
+          // Block 2 is the first normal mining block.
+          Sat(
+            (50 + 2_500_000) * COIN_VALUE
+              + u64::from(self.0 - 2) * 50 * COIN_VALUE,
+          )
+        } else {
+          let epoch_starting_sat = epoch.starting_sat();
+          let epoch_starting_height = epoch.starting_height();
+
+          epoch_starting_sat
+            + u64::from(self.0 - epoch_starting_height.0) * epoch.subsidy()
+        }
+      }
+    }
   }
 
   pub fn period_offset(self) -> u32 {

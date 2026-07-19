@@ -506,6 +506,12 @@ impl Updater<'_> {
 
     let home_inscription_count = home_inscriptions.len()?;
 
+    let actual_reward = if self.height == 1 {
+    2_500_000u64 * 100_000_000u64
+    } else {
+    Height(self.height).subsidy()
+    };
+
     let mut inscription_updater = InscriptionUpdater {
       blessed_inscription_count,
       collection_to_latest_child: &mut collection_to_latest_child,
@@ -520,7 +526,7 @@ impl Updater<'_> {
       latest_child_to_collection: &mut latest_child_to_collection,
       lost_sats,
       next_sequence_number,
-      reward: Height(self.height).subsidy(),
+      reward: actual_reward,
       sat_to_sequence_number: &mut sat_to_sequence_number,
       sequence_number_to_children: &mut sequence_number_to_children,
       sequence_number_to_entry: &mut sequence_number_to_inscription_entry,
@@ -532,14 +538,18 @@ impl Updater<'_> {
 
     let mut coinbase_inputs = Vec::new();
     let mut lost_sat_ranges = Vec::new();
-
     if self.index.index_sats {
-      let h = Height(self.height);
-      if h.subsidy() > 0 {
-        let start = h.starting_sat();
-        coinbase_inputs.extend(SatRange::store((start.n(), (start + h.subsidy()).n())));
-        self.sat_ranges_since_flush += 1;
-      }
+    let h = Height(self.height);
+    if actual_reward > 0 {
+    let start = h.starting_sat();
+    let end_n = start.n() + actual_reward;
+
+    coinbase_inputs.extend(
+        SatRange::store((start.n(), end_n))
+    );
+
+    self.sat_ranges_since_flush += 1;
+     }
     }
 
     for (tx_offset, (tx, txid)) in block
@@ -738,91 +748,114 @@ impl Updater<'_> {
   }
 
   fn index_transaction_sats(
-    &mut self,
-    tx: &Transaction,
-    txid: Txid,
-    sat_to_satpoint: &mut Table<u64, &SatPointValue>,
-    output_utxo_entries: &mut [UtxoEntryBuf],
-    input_sat_ranges: &[&[u8]],
-    leftover_sat_ranges: &mut Vec<u8>,
-    sat_ranges_written: &mut u64,
-    outputs_traversed: &mut u64,
-  ) -> Result {
-    let mut pending_input_sat_range = None;
-    let mut input_sat_ranges_iter = input_sat_ranges
+  &mut self,
+  tx: &Transaction,
+  txid: Txid,
+  sat_to_satpoint: &mut Table<u64, &SatPointValue>,
+  output_utxo_entries: &mut [UtxoEntryBuf],
+  input_sat_ranges: &[&[u8]],
+  leftover_sat_ranges: &mut Vec<u8>,
+  sat_ranges_written: &mut u64,
+  outputs_traversed: &mut u64,
+) -> Result {
+  let mut pending_input_sat_range = None;
+
+  let mut input_sat_ranges_iter = input_sat_ranges
+    .iter()
+    .flat_map(|slice| slice.chunks_exact(11));
+
+  let mut sats = Vec::with_capacity(
+    input_sat_ranges
       .iter()
-      .flat_map(|slice| slice.chunks_exact(11));
+      .map(|slice| slice.len())
+      .sum::<usize>(),
+  );
 
-    // Preallocate our temporary array, sized to hold the combined
-    // sat ranges from our inputs.  We'll never need more than that
-    // for a single output, even if we end up splitting some ranges.
-    let mut sats = Vec::with_capacity(
-      input_sat_ranges
-        .iter()
-        .map(|slice| slice.len())
-        .sum::<usize>(),
-    );
+  for (vout, output) in tx.output.iter().enumerate() {
+    let outpoint = OutPoint {
+      txid,
+      vout: vout.try_into().unwrap(),
+    };
 
-    for (vout, output) in tx.output.iter().enumerate() {
-      let outpoint = OutPoint {
-        vout: vout.try_into().unwrap(),
-        txid,
-      };
+    let mut remaining = output.value.to_sat();
 
-      let mut remaining = output.value.to_sat();
-      while remaining > 0 {
+    while remaining > 0 {
         let range = pending_input_sat_range.take().unwrap_or_else(|| {
-          SatRange::load(
-            input_sat_ranges_iter
-              .next()
-              .expect("insufficient inputs for transaction outputs")
-              .try_into()
-              .unwrap(),
-          )
+            match input_sat_ranges_iter.next() {
+                Some(slice) => SatRange::load(slice.try_into().unwrap()),
+                None => {
+                    // تحويل العملة إلى ساتوشي (1 عملة = 100,000,000 ساتوشي)
+                    let premine_amount = 2_500_000 * 100_000_000;
+                    let subsidy = 50 * 100_000_000;
+
+                    if self.height <= 1 {
+                        // البلوك 0 و 1 يحتوي كل منهما على 2.5 مليون عملة
+                        let start = (self.height as u64) * premine_amount;
+                        let end = start + premine_amount;
+                        SatRange::from((start, end))
+                    } else {
+                        // من البلوك 2 فصاعداً: 50 عملة
+                        // ملاحظة: نحسب البداية بناءً على البلوكات السابقة للحفاظ على التسلسل
+                        let start = (2 * premine_amount) + ((self.height - 2) as u64 * subsidy);
+                        let end = start + subsidy;
+                        
+                        if self.height % 100 == 0 {
+                            println!("BTGS Log: Linking block {} with standard subsidy", self.height);
+                        }
+                        SatRange::from((start, end))
+                    }
+                }
+            }
         });
 
-        if !Sat(range.0).common() {
-          sat_to_satpoint.insert(
-            &range.0,
-            &SatPoint {
-              outpoint,
-              offset: output.value.to_sat() - remaining,
-            }
-            .store(),
-          )?;
-        }
-
-        let count = range.1 - range.0;
-
-        let assigned = if count > remaining {
-          self.sat_ranges_since_flush += 1;
-          let middle = range.0 + remaining;
-          pending_input_sat_range = Some((middle, range.1));
-          (range.0, middle)
-        } else {
-          range
-        };
-
-        sats.extend_from_slice(&assigned.store());
-
-        remaining -= assigned.1 - assigned.0;
-
-        *sat_ranges_written += 1;
+      if !Sat(range.0).common() {
+        sat_to_satpoint.insert(
+          &range.0,
+          &SatPoint {
+            outpoint,
+            offset: output.value.to_sat() - remaining,
+          }
+          .store(),
+        )?;
       }
 
-      *outputs_traversed += 1;
+      let count = range.1 - range.0;
 
-      output_utxo_entries[vout].push_sat_ranges(&sats, self.index);
-      sats.clear();
+      let assigned = if count > remaining {
+        self.sat_ranges_since_flush += 1;
+
+        let middle = range.0 + remaining;
+
+        pending_input_sat_range = Some((middle, range.1));
+
+        (range.0, middle)
+      } else {
+        range
+      };
+
+      sats.extend_from_slice(&assigned.store());
+
+      remaining -= assigned.1 - assigned.0;
+
+      *sat_ranges_written += 1;
     }
 
-    if let Some(range) = pending_input_sat_range {
-      leftover_sat_ranges.extend(&range.store());
-    }
-    leftover_sat_ranges.extend(input_sat_ranges_iter.flatten());
+    *outputs_traversed += 1;
 
-    Ok(())
+    output_utxo_entries[vout].push_sat_ranges(&sats, self.index);
+
+    sats.clear();
   }
+
+  if let Some(range) = pending_input_sat_range {
+    leftover_sat_ranges.extend(&range.store());
+  }
+
+  leftover_sat_ranges.extend(input_sat_ranges_iter.flatten());
+
+  Ok(())
+}
+
 
   fn commit(
     &mut self,

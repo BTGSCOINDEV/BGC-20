@@ -467,8 +467,7 @@ dependencies = [
 [[package]]
 name = "bitcoin"
 version = "0.32.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e499f9fc0407f50fe98af744ab44fa67d409f76b6772e1689ec8485eb0c0f66"
+source = "git+https://github.com/BTGSCOINDEV/rust-BTGS?branch=main#df5d091bb9c381a030db1f42e1f9a250da7b0947"
 dependencies = [
  "base58ck",
  "bech32",

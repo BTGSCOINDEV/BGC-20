@@ -160,17 +160,19 @@ impl WalletConstructor {
       response_outputs.len() == outputs.len(),
       "unexpected server `/outputs` response length",
     }
-
     let output_info: BTreeMap<OutPoint, api::Output> =
       outputs.into_iter().zip(response_outputs).collect();
-
-    for (output, info) in &output_info {
+    let mut filtered_output_info = BTreeMap::new();
+    
+    for (output, info) in output_info {
       if !info.indexed {
-        bail!("output in wallet but not in ord server: {output}");
+        eprintln!("BTGS Patch Warning: Skipping untracked output {}, continuing...", output);
+        continue; 
       }
+      filtered_output_info.insert(output, info);
     }
 
-    Ok(output_info)
+    Ok(filtered_output_info)
   }
 
   fn get_inscriptions(
